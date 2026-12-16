@@ -22,7 +22,12 @@ export type Connection = {
 	/** 密钥末 4 位，仅用于让使用者辨认 */
 	hint: string;
 	sealed: string;
+	/** 模型名映射：内置模型名 → 供应商那边的完整模型 ID。默认关闭。 */
+	mappingEnabled?: boolean;
+	mappings?: Mapping[];
 };
+
+export type Mapping = { model: string; id: string };
 
 export const providers = [
 	...new Map(
@@ -57,6 +62,33 @@ export function modelName(def: (typeof capabilities)[number]): string {
 		body?.model ?? body?.model_name ?? body?.model_id ?? request?.url?.match(/\/models\/([^:]+):generateContent/)?.[1];
 	return typeof model === "string" && !model.includes("{{") ? model : def.id;
 }
+
+/** 这条连接调用该能力时实际使用的模型 ID；没开映射或没配置时就是内置模型名。 */
+export function modelFor(c: Pick<Connection, "mappingEnabled" | "mappings">, def: (typeof capabilities)[number]) {
+	const standard = modelName(def);
+	return (c.mappingEnabled && c.mappings?.find((m) => m.model === standard)?.id) || standard;
+}
+
+/** 严格一对一：左边只能是该协议的内置模型名，两边都不能重复。 */
+function checkMappings(raw: unknown, provider: string): Mapping[] {
+	if (!Array.isArray(raw)) throw new UserError("映射格式不正确");
+	const models = new Set(capabilities.filter((d) => Object.keys(d.secrets ?? {})[0] === provider).map(modelName));
+	const rows: Mapping[] = [];
+	for (const item of raw) {
+		const model = String(item?.model ?? "");
+		const id = String(item?.id ?? "").trim();
+		if (!model || !id) throw new UserError("每条映射都要选内置模型并填写供应商模型 ID");
+		if (!models.has(model)) throw new UserError("这个协议没有内置模型 " + model.slice(0, 80));
+		if (id.length > 200 || /[\s\p{Cc}?#%\\]/u.test(id) || id.split("/").some((part) => part === "" || part === "." || part === ".."))
+			throw new UserError("供应商模型 ID 格式不正确");
+		if (rows.some((r) => r.model === model)) throw new UserError("内置模型 " + model + " 只能映射一次");
+		if (rows.some((r) => r.id === id)) throw new UserError("供应商模型 ID " + id + " 只能使用一次");
+		rows.push({ model, id });
+	}
+	return rows;
+}
+const effective = (c: Connection) =>
+	JSON.stringify(c.mappingEnabled ? [...(c.mappings ?? [])].sort((a, b) => a.model.localeCompare(b.model)) : []);
 
 export function createConnections(store: TaskStore, vault: ReturnType<typeof createVault>, send: typeof fetch) {
 	const all = (): Connection[] => store.read("connections") ?? [];
@@ -99,7 +131,15 @@ export function createConnections(store: TaskStore, vault: ReturnType<typeof cre
 		return auth;
 	}
 
-	function add(p: { provider?: string; name?: string; baseUrl?: string; auth?: string; apiKey?: string }) {
+	type Input = {
+		name?: string;
+		baseUrl?: string;
+		auth?: string;
+		apiKey?: string;
+		mappingEnabled?: boolean;
+		mappings?: unknown;
+	};
+	function add(p: Input & { provider?: string }) {
 		const provider = providers.find((x) => x.provider === p.provider);
 		if (!provider) throw new UserError("请选择接口协议");
 		const key = checkKey(p.apiKey);
@@ -114,12 +154,14 @@ export function createConnections(store: TaskStore, vault: ReturnType<typeof cre
 			listed: [],
 			verified: [],
 			hint: hintOf(key),
+			mappingEnabled: p.mappingEnabled === true,
+			mappings: checkMappings(p.mappings ?? [], provider.provider),
 		};
 		save([...all(), { ...row, sealed: vault.seal(key, aad(row)) }]);
 		return row.id;
 	}
 	/** 改名、换密钥或改地址。改地址时必须重填密钥，避免旧密钥被发往新地址。 */
-	function update(p: { id?: string; name?: string; baseUrl?: string; auth?: string; apiKey?: string }) {
+	function update(p: Input & { id?: string }) {
 		const c = get(p.id);
 		const next = { ...c };
 		if (p.name !== undefined) next.name = checkName(p.name, c.id);
@@ -130,8 +172,13 @@ export function createConnections(store: TaskStore, vault: ReturnType<typeof cre
 		if (p.apiKey) {
 			const key = checkKey(p.apiKey);
 			next.sealed = vault.seal(key, aad(next));
-			Object.assign(next, { hint: hintOf(key), unavailable: [], listed: [], verified: [], checkedAt: undefined });
+			next.hint = hintOf(key);
 		}
+		if (p.mappingEnabled !== undefined) next.mappingEnabled = p.mappingEnabled === true;
+		if (p.mappings !== undefined) next.mappings = checkMappings(p.mappings, c.provider);
+		// 换密钥或换了实际模型 ID 后，之前的检测结论不再作数。
+		if (p.apiKey || effective(next) !== effective(c))
+			Object.assign(next, { unavailable: [], listed: [], verified: [], checkedAt: undefined });
 		save(all().map((x) => (x.id === c.id ? next : x)));
 	}
 	/** 只读查询模型目录，不产生费用。 */
@@ -152,9 +199,14 @@ export function createConnections(store: TaskStore, vault: ReturnType<typeof cre
 		const rows = data?.models ?? data?.data ?? data;
 		if (!Array.isArray(rows)) throw new UserError("该地址没有返回模型目录，请核对接口路径");
 		// 目录可能分页或不完整，只做正向匹配。
-		const names = new Set(rows.map((r: any) => String(r?.id ?? r?.model_id ?? r?.name ?? r).replace(/^models\//, "")));
+		const names = new Set(
+			rows.flatMap((r: any) => {
+				const name = String(r?.id ?? r?.model_id ?? r?.name ?? r);
+				return [name, name.replace(/^models\//, "")];
+			}),
+		);
 		const listed = capabilities
-			.filter((d) => Object.keys(d.secrets ?? {})[0] === c.provider && names.has(modelName(d)))
+			.filter((d) => Object.keys(d.secrets ?? {})[0] === c.provider && names.has(modelFor(c, d)))
 			.map((d) => d.id);
 		patch(c.id, { checkedAt: Date.now(), listed, unavailable: [] });
 		return { listed: listed.length };

@@ -177,6 +177,16 @@ dialog::backdrop { background: rgb(20 14 10 / 45%); }
 .field input, .field select {
 	width: 100%; min-height: 36px; padding: 6px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg);
 }
+.mapping { display: flex; flex-direction: column; gap: 7px; }
+.mapping-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mapping-head > span { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.mapping > small { color: var(--ink-3); font-size: 12px; }
+.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 32px; align-items: center; gap: 6px; }
+.pair select, .pair input {
+	width: 100%; min-height: 36px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg);
+}
+.pair .btn { padding: 4px 0; }
+.pair-title { font-size: 12px; color: var(--ink-3); }
 .protocols { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px; border: 0; margin: 0; padding: 0; }
 .protocols legend { font-size: 12.5px; font-weight: 600; color: var(--ink-2); margin-bottom: 5px; padding: 0; }
 .protocol { text-align: left; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: transparent; }
@@ -196,6 +206,8 @@ details .field { margin-top: 10px; }
 .toast.bad { background: var(--bad); }
 
 @media (max-width: 560px) {
+	.pair { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 24px; gap: 4px; }
+	.pair select, .pair input { padding: 6px 4px; font-size: 11.5px; }
 	.shell { padding: 16px 12px 48px; }
 	.grid { grid-template-columns: 1fr; }
 }

@@ -40,9 +40,23 @@ export function candidates(prompt: string, files: { mime: string }[], rows: Conn
 	);
 	const only = named.length === 1 ? named[0] : undefined;
 	const exact = catalog.filter((d) => mentions(prompt, d.id) || mentions(prompt, d.label));
+	// 写了某条连接映射的供应商 ID，就是点名对应的内置模型，并限定在配了它的连接上。
+	const owners = new Map<string, Set<string>>();
+	for (const c of exact.length ? [] : only ? [only] : rows) {
+		if (!c.mappingEnabled) continue;
+		for (const { model, id } of c.mappings ?? []) {
+			if (!mentions(prompt, id)) continue;
+			for (const d of catalog) {
+				if (d.provider !== c.provider || d.model !== model) continue;
+				owners.set(d.id, (owners.get(d.id) ?? new Set()).add(c.id));
+			}
+		}
+	}
 	const byModel = exact.length
 		? exact
-		: catalog.filter((d) => mentions(prompt, d.model) || mentions(prompt, d.model.split("/").at(-1)!));
+		: owners.size
+			? catalog.filter((d) => owners.has(d.id))
+			: catalog.filter((d) => mentions(prompt, d.model) || mentions(prompt, d.model.split("/").at(-1)!));
 	const wanted = byModel.length ? new Set(byModel.map((d) => d.id)) : undefined;
 
 	const hasImage = files.some((f) => f.mime.startsWith("image/"));
@@ -54,7 +68,13 @@ export function candidates(prompt: string, files: { mime: string }[], rows: Conn
 		if (!hasImage && def.id.endsWith("-i2v")) continue;
 		if (hasImage && (def.id.startsWith("audio.") || def.id.endsWith("-t2v"))) continue;
 		const provider = Object.keys(def.secrets ?? {})[0];
-		const allowed = rows.filter((c) => c.provider === provider && (!only || c.id === only.id) && usable(c, def.id));
+		const allowed = rows.filter(
+			(c) =>
+				c.provider === provider &&
+				(!only || c.id === only.id) &&
+				(owners.get(def.id)?.has(c.id) ?? true) &&
+				usable(c, def.id),
+		);
 		if (!allowed.length) continue;
 		const chosen = defaults[kindOf(def.id)];
 		const star = chosen?.capability === def.id ? allowed.find((c) => c.id === chosen.connectionId) : undefined;

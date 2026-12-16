@@ -6,7 +6,7 @@ import { createLlmClient, createRouter, parseAddress, validateScenarioInput } fr
 import { createExecutor, type Executor, type Task } from "@miragari/async-exec";
 import { outputs, saveSource } from "./artifacts.ts";
 import { candidates, catalog, type Defaults, kindOf } from "./catalog.ts";
-import { authHeaders, authModes, type Connection, createConnections, providers } from "./connections.ts";
+import { authHeaders, authModes, type Connection, createConnections, modelFor, modelName, providers } from "./connections.ts";
 import { publicMessage, UserError } from "./errors.ts";
 import { label } from "./labels.ts";
 import { TaskStore } from "./store.ts";
@@ -40,6 +40,8 @@ export type Job = {
 	connection: string;
 	baseUrl: string;
 	version: string;
+	/** 确认单生成时这条连接实际使用的模型 ID */
+	model?: string;
 	params: Record<string, unknown>;
 	summary: string;
 	details: [string, string][];
@@ -106,6 +108,24 @@ export function findPrompt(params: unknown): string | undefined {
 	}
 }
 
+/** 把请求里的内置模型名换成连接映射的供应商 ID；只改模型字段和路径中的模型段。 */
+function remapModel<T extends { url: string; body?: string }>(request: T, c: Connection, capability: string): T {
+	const def = capabilities.find((d) => d.id === capability);
+	if (!def) return request;
+	const standard = modelName(def);
+	const model = modelFor(c, def);
+	if (model === standard) return request;
+	const path = model.split("/").map(encodeURIComponent).join("/").replaceAll("%3A", ":");
+	const url = request.url.replace("/models/" + standard + ":", () => "/models/" + path + ":");
+	let body = request.body;
+	if (body) {
+		const parsed = JSON.parse(body);
+		for (const key of ["model", "model_name", "model_id"]) if (parsed[key] === standard) parsed[key] = model;
+		body = JSON.stringify(parsed);
+	}
+	return { ...request, url, body };
+}
+
 export function createEngine(options: EngineOptions) {
 	const send = options.fetch ?? fetch;
 	const dir = resolve(options.dataDir);
@@ -136,8 +156,9 @@ export function createEngine(options: EngineOptions) {
 					const c = connections.get(ctx.scope?.connectionId);
 					if (url.origin !== new URL(c.baseUrl).origin) throw new UserError("请求地址与连接不一致");
 				},
-				transformRequest: (request, ctx) => {
+				transformRequest: (built, ctx) => {
 					const c = connections.get(ctx.scope?.connectionId);
+					const request = remapModel(built, c, ctx.capabilityId);
 					if (c.auth === "default") return request;
 					const credential = /^(authorization|x-goog-api-key|xi-api-key|x-api-key|api-key)$/i;
 					const token = Object.entries(request.headers)
@@ -217,7 +238,7 @@ export function createEngine(options: EngineOptions) {
 
 	/** 发给聊天或页面的视图，不含完整参数。 */
 	function view(job: Job) {
-		const { params, references, baseUrl, version, ...rest } = job;
+		const { params, references, baseUrl, version, model, ...rest } = job;
 		return { ...rest, referenceCount: references.length };
 	}
 	function owned(p: { id?: string; userId?: string; admin?: boolean }) {
@@ -339,6 +360,7 @@ export function createEngine(options: EngineOptions) {
 				connection: connection.name,
 				baseUrl: connection.baseUrl,
 				version: String(def.version),
+				model: modelFor(connection, def),
 				params: input,
 				summary: String(result.summary ?? "").slice(0, 200),
 				details: describeParams(input),
@@ -366,7 +388,13 @@ export function createEngine(options: EngineOptions) {
 		try {
 			const c = connections.get(job.connectionId);
 			const def = capabilities.find((d) => d.id === job.capability);
-			if (!def || String(def.version) !== job.version || c.baseUrl !== job.baseUrl || c.disabled.includes(job.capability))
+			if (
+				!def ||
+				String(def.version) !== job.version ||
+				c.baseUrl !== job.baseUrl ||
+				c.disabled.includes(job.capability) ||
+				(job.model ?? modelName(def)) !== modelFor(c, def)
+			)
 				return fail("连接或能力设置已变化，请重新发起");
 			connections.secret(c);
 			params = expand(job.params, loadAssets(job.references));

@@ -17734,6 +17734,28 @@ function modelName(def) {
   const model = body?.model ?? body?.model_name ?? body?.model_id ?? request?.url?.match(/\/models\/([^:]+):generateContent/)?.[1];
   return typeof model === "string" && !model.includes("{{") ? model : def.id;
 }
+function modelFor(c, def) {
+  const standard = modelName(def);
+  return c.mappingEnabled && c.mappings?.find((m) => m.model === standard)?.id || standard;
+}
+function checkMappings(raw, provider) {
+  if (!Array.isArray(raw)) throw new UserError("\u6620\u5C04\u683C\u5F0F\u4E0D\u6B63\u786E");
+  const models = new Set(capabilities.filter((d) => Object.keys(d.secrets ?? {})[0] === provider).map(modelName));
+  const rows = [];
+  for (const item of raw) {
+    const model = String(item?.model ?? "");
+    const id = String(item?.id ?? "").trim();
+    if (!model || !id) throw new UserError("\u6BCF\u6761\u6620\u5C04\u90FD\u8981\u9009\u5185\u7F6E\u6A21\u578B\u5E76\u586B\u5199\u4F9B\u5E94\u5546\u6A21\u578B ID");
+    if (!models.has(model)) throw new UserError("\u8FD9\u4E2A\u534F\u8BAE\u6CA1\u6709\u5185\u7F6E\u6A21\u578B " + model.slice(0, 80));
+    if (id.length > 200 || /[\s\p{Cc}?#%\\]/u.test(id) || id.split("/").some((part) => part === "" || part === "." || part === ".."))
+      throw new UserError("\u4F9B\u5E94\u5546\u6A21\u578B ID \u683C\u5F0F\u4E0D\u6B63\u786E");
+    if (rows.some((r) => r.model === model)) throw new UserError("\u5185\u7F6E\u6A21\u578B " + model + " \u53EA\u80FD\u6620\u5C04\u4E00\u6B21");
+    if (rows.some((r) => r.id === id)) throw new UserError("\u4F9B\u5E94\u5546\u6A21\u578B ID " + id + " \u53EA\u80FD\u4F7F\u7528\u4E00\u6B21");
+    rows.push({ model, id });
+  }
+  return rows;
+}
+var effective = (c) => JSON.stringify(c.mappingEnabled ? [...c.mappings ?? []].sort((a, b) => a.model.localeCompare(b.model)) : []);
 function createConnections(store, vault, send2) {
   const all = () => store.read("connections") ?? [];
   const save = (rows) => store.save("connections", rows);
@@ -17786,7 +17808,9 @@ function createConnections(store, vault, send2) {
       unavailable: [],
       listed: [],
       verified: [],
-      hint: hintOf(key)
+      hint: hintOf(key),
+      mappingEnabled: p.mappingEnabled === true,
+      mappings: checkMappings(p.mappings ?? [], provider.provider)
     };
     save([...all(), { ...row, sealed: vault.seal(key, aad(row)) }]);
     return row.id;
@@ -17802,8 +17826,12 @@ function createConnections(store, vault, send2) {
     if (p.apiKey) {
       const key = checkKey(p.apiKey);
       next.sealed = vault.seal(key, aad(next));
-      Object.assign(next, { hint: hintOf(key), unavailable: [], listed: [], verified: [], checkedAt: void 0 });
+      next.hint = hintOf(key);
     }
+    if (p.mappingEnabled !== void 0) next.mappingEnabled = p.mappingEnabled === true;
+    if (p.mappings !== void 0) next.mappings = checkMappings(p.mappings, c.provider);
+    if (p.apiKey || effective(next) !== effective(c))
+      Object.assign(next, { unavailable: [], listed: [], verified: [], checkedAt: void 0 });
     save(all().map((x) => x.id === c.id ? next : x));
   }
   async function verify(id) {
@@ -17822,8 +17850,13 @@ function createConnections(store, vault, send2) {
     const data = await response.json().catch(() => null);
     const rows = data?.models ?? data?.data ?? data;
     if (!Array.isArray(rows)) throw new UserError("\u8BE5\u5730\u5740\u6CA1\u6709\u8FD4\u56DE\u6A21\u578B\u76EE\u5F55\uFF0C\u8BF7\u6838\u5BF9\u63A5\u53E3\u8DEF\u5F84");
-    const names = new Set(rows.map((r) => String(r?.id ?? r?.model_id ?? r?.name ?? r).replace(/^models\//, "")));
-    const listed = capabilities.filter((d) => Object.keys(d.secrets ?? {})[0] === c.provider && names.has(modelName(d))).map((d) => d.id);
+    const names = new Set(
+      rows.flatMap((r) => {
+        const name = String(r?.id ?? r?.model_id ?? r?.name ?? r);
+        return [name, name.replace(/^models\//, "")];
+      })
+    );
+    const listed = capabilities.filter((d) => Object.keys(d.secrets ?? {})[0] === c.provider && names.has(modelFor(c, d))).map((d) => d.id);
     patch(c.id, { checkedAt: Date.now(), listed, unavailable: [] });
     return { listed: listed.length };
   }
@@ -17865,7 +17898,18 @@ function candidates(prompt, files, rows, defaults) {
   );
   const only = named.length === 1 ? named[0] : void 0;
   const exact = catalog.filter((d) => mentions(prompt, d.id) || mentions(prompt, d.label));
-  const byModel = exact.length ? exact : catalog.filter((d) => mentions(prompt, d.model) || mentions(prompt, d.model.split("/").at(-1)));
+  const owners = /* @__PURE__ */ new Map();
+  for (const c of exact.length ? [] : only ? [only] : rows) {
+    if (!c.mappingEnabled) continue;
+    for (const { model, id } of c.mappings ?? []) {
+      if (!mentions(prompt, id)) continue;
+      for (const d of catalog) {
+        if (d.provider !== c.provider || d.model !== model) continue;
+        owners.set(d.id, (owners.get(d.id) ?? /* @__PURE__ */ new Set()).add(c.id));
+      }
+    }
+  }
+  const byModel = exact.length ? exact : owners.size ? catalog.filter((d) => owners.has(d.id)) : catalog.filter((d) => mentions(prompt, d.model) || mentions(prompt, d.model.split("/").at(-1)));
   const wanted = byModel.length ? new Set(byModel.map((d) => d.id)) : void 0;
   const hasImage = files.some((f) => f.mime.startsWith("image/"));
   const selected = /* @__PURE__ */ new Map();
@@ -17876,7 +17920,9 @@ function candidates(prompt, files, rows, defaults) {
     if (!hasImage && def.id.endsWith("-i2v")) continue;
     if (hasImage && (def.id.startsWith("audio.") || def.id.endsWith("-t2v"))) continue;
     const provider = Object.keys(def.secrets ?? {})[0];
-    const allowed = rows.filter((c) => c.provider === provider && (!only || c.id === only.id) && usable(c, def.id));
+    const allowed = rows.filter(
+      (c) => c.provider === provider && (!only || c.id === only.id) && (owners.get(def.id)?.has(c.id) ?? true) && usable(c, def.id)
+    );
     if (!allowed.length) continue;
     const chosen = defaults[kindOf(def.id)];
     const star = chosen?.capability === def.id ? allowed.find((c) => c.id === chosen.connectionId) : void 0;
@@ -18052,6 +18098,22 @@ function findPrompt(params) {
     if (nested) return nested;
   }
 }
+function remapModel(request, c, capability) {
+  const def = capabilities.find((d) => d.id === capability);
+  if (!def) return request;
+  const standard = modelName(def);
+  const model = modelFor(c, def);
+  if (model === standard) return request;
+  const path2 = model.split("/").map(encodeURIComponent).join("/").replaceAll("%3A", ":");
+  const url = request.url.replace("/models/" + standard + ":", () => "/models/" + path2 + ":");
+  let body = request.body;
+  if (body) {
+    const parsed = JSON.parse(body);
+    for (const key of ["model", "model_name", "model_id"]) if (parsed[key] === standard) parsed[key] = model;
+    body = JSON.stringify(parsed);
+  }
+  return { ...request, url, body };
+}
 function createEngine(options) {
   const send2 = options.fetch ?? fetch;
   const dir = resolve(options.dataDir);
@@ -18080,8 +18142,9 @@ function createEngine(options) {
           const c = connections.get(ctx.scope?.connectionId);
           if (url.origin !== new URL(c.baseUrl).origin) throw new UserError("\u8BF7\u6C42\u5730\u5740\u4E0E\u8FDE\u63A5\u4E0D\u4E00\u81F4");
         },
-        transformRequest: (request, ctx) => {
+        transformRequest: (built, ctx) => {
           const c = connections.get(ctx.scope?.connectionId);
+          const request = remapModel(built, c, ctx.capabilityId);
           if (c.auth === "default") return request;
           const credential = /^(authorization|x-goog-api-key|xi-api-key|x-api-key|api-key)$/i;
           const token = Object.entries(request.headers).find(([k]) => credential.test(k))?.[1]?.replace(/^Bearer /i, "");
@@ -18151,7 +18214,7 @@ function createEngine(options) {
     store.db.prepare("DELETE FROM jobs WHERE id=?").run(job.id);
   }
   function view(job) {
-    const { params, references, baseUrl, version, ...rest } = job;
+    const { params, references, baseUrl, version, model, ...rest } = job;
     return { ...rest, referenceCount: references.length };
   }
   function owned(p) {
@@ -18260,6 +18323,7 @@ function createEngine(options) {
         connection: connection.name,
         baseUrl: connection.baseUrl,
         version: String(def.version),
+        model: modelFor(connection, def),
         params: input,
         summary: String(result.summary ?? "").slice(0, 200),
         details: describeParams(input),
@@ -18285,7 +18349,7 @@ function createEngine(options) {
     try {
       const c = connections.get(job.connectionId);
       const def = capabilities.find((d) => d.id === job.capability);
-      if (!def || String(def.version) !== job.version || c.baseUrl !== job.baseUrl || c.disabled.includes(job.capability))
+      if (!def || String(def.version) !== job.version || c.baseUrl !== job.baseUrl || c.disabled.includes(job.capability) || (job.model ?? modelName(def)) !== modelFor(c, def))
         return fail("\u8FDE\u63A5\u6216\u80FD\u529B\u8BBE\u7F6E\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u53D1\u8D77");
       connections.secret(c);
       params = expand(job.params, loadAssets(job.references));

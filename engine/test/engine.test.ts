@@ -155,6 +155,104 @@ test("参考图只接受数据目录内的文件，规划失败后清掉", async
 	await s.engine.close();
 });
 
+const vendorId = "openai/gpt-image-2.6-flare";
+const mapped = { mappingEnabled: true, mappings: [{ model: "gpt-image-2.6-flare", id: vendorId }] };
+
+test("模型映射：按连接识别目录、点名选择、发送完整 ID，持久化且不影响其他连接", async () => {
+	const dataDir = mkdtempSync(join(tmpdir(), "wx-"));
+	const sent: { url: string; model: string }[] = [];
+	const send = (async (url: any, init: any) => {
+		if (init?.method !== "POST") return Response.json({ data: [{ id: vendorId }] });
+		sent.push({ url: String(url), model: JSON.parse(init.body).model });
+		return Response.json({ data: [{ b64_json: png.toString("base64") }] });
+	}) as typeof fetch;
+	let engine = createEngine({ dataDir, llm, fetch: send });
+	const call = (method: string, params: object = {}) => engine.call(method, params) as Promise<any>;
+	const connection = async (name: string) => (await call("state")).connections.find((c: any) => c.name === name);
+
+	await addConnection(call, { name: "直连" });
+	await addConnection(call, { name: "中转", baseUrl: "https://relay.example.com/v1" });
+	const relay = (await connection("中转")).id;
+	assert.equal((await connection("中转")).mappingEnabled, false);
+	assert.equal((await call("connection.verify", { id: relay })).listed, 0);
+
+	await call("connection.update", { id: relay, ...mapped });
+	assert.equal((await connection("中转")).checkedAt, undefined);
+	assert.equal((await call("connection.verify", { id: relay })).listed, 1);
+	assert.deepEqual((await connection("中转")).listed, ["image.gpt-image-2-6-flare"]);
+
+	await engine.close();
+	engine = createEngine({ dataDir, llm, fetch: send });
+	assert.deepEqual((await connection("中转")).mappings, mapped.mappings);
+
+	// 点名供应商 ID 会选中配了它的连接，即使它排在后面。
+	const job = await call("job.plan", { prompt: "用 " + vendorId + " 画一只猫", ...who });
+	assert.equal(job.connection, "中转");
+	assert.equal(job.label, "GPT Image 2.6 Flare");
+	await call("job.confirm", { id: job.id, umo: who.umo, userId: "u1" });
+	await settle(call);
+	await call("job.notified", { id: job.id });
+	const other = await call("job.plan", { prompt: "画一只猫", ...who });
+	assert.equal(other.connection, "直连");
+	await call("job.confirm", { id: other.id, umo: who.umo, userId: "u1" });
+	await settle(call);
+	assert.deepEqual(sent, [
+		{ url: "https://relay.example.com/v1/images/generations", model: vendorId },
+		{ url: "https://api.example.com/v1/images/generations", model: "gpt-image-2.6-flare" },
+	]);
+
+	// 出单后改了映射，旧确认单作废；关闭映射保留行，但按内置名走。
+	const stale = await call("job.plan", { prompt: "用中转连接画一只猫", ...who });
+	await call("connection.update", { id: relay, mappingEnabled: false });
+	assert.equal((await call("job.confirm", { id: stale.id, umo: who.umo, userId: "u1" })).status, "failed");
+	assert.deepEqual((await connection("中转")).mappings, mapped.mappings);
+	assert.equal((await call("connection.verify", { id: relay })).listed, 0);
+	await engine.close();
+});
+
+test("模型映射：Gemini 路径里的模型名替换为完整 ID", async () => {
+	const urls: string[] = [];
+	const engine = createEngine({
+		dataDir: mkdtempSync(join(tmpdir(), "wx-")),
+		llm: async (prompt) =>
+			prompt.includes("能力路由器")
+				? JSON.stringify({ primary: "image.gemini-3-pro-image", reason: "匹配" })
+				: JSON.stringify({ status: "ready", input: { contents: [{ parts: [{ text: "一只猫" }] }] }, summary: "图" }),
+		fetch: (async (url: any) => {
+			urls.push(String(url));
+			return Response.json({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: png.toString("base64") } }] } }] });
+		}) as typeof fetch,
+	});
+	const call = (method: string, params: object = {}) => engine.call(method, params) as Promise<any>;
+	await call("connection.add", {
+		provider: "GEMINI_API_KEY",
+		apiKey: "test-key-000000",
+		baseUrl: "https://g.example.com/v1beta",
+		mappingEnabled: true,
+		mappings: [{ model: "gemini-3-pro-image", id: "google/gemini-3-pro-image" }],
+	});
+	await call("job.plan", { prompt: "画一只猫", ...who });
+	await call("job.confirm", { umo: who.umo, userId: "u1" });
+	await settle(call);
+	assert.equal(urls[0], "https://g.example.com/v1beta/models/google/gemini-3-pro-image:generateContent");
+	await engine.close();
+});
+
+test("模型映射严格一对一", async () => {
+	const s = setup();
+	const pair = (model: string, id: string) => ({ model, id });
+	const add = (mappings: object[]) => addConnection(s.call, { mappingEnabled: true, mappings });
+	const flare = "gpt-image-2.6-flare";
+	const sunburst = "gpt-image-2.6-sunburst";
+	await assert.rejects(add([pair(flare, "a/x"), pair(flare, "a/y")]), /只能映射一次/);
+	await assert.rejects(add([pair(flare, "a/x"), pair(sunburst, "a/x")]), /只能使用一次/);
+	await assert.rejects(add([pair("not-a-model", "a/x")]), /没有内置模型/);
+	await assert.rejects(add([pair(flare, "")]), /都要选/);
+	await assert.rejects(add([pair(flare, "../x")]), /格式不正确/);
+	assert.equal((await s.call("state")).connections.length, 0);
+	await s.engine.close();
+});
+
 test("参数摘要能读到嵌套字段", () => {
 	assert.deepEqual(describeParams({ generationConfig: { imageConfig: { aspectRatio: "2:3", imageSize: "1K" } } }), [
 		["画幅", "2:3"],

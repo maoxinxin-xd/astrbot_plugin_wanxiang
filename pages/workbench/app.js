@@ -121,6 +121,68 @@
 	const blocked = (c, id) => c.disabled.includes(id) || c.unavailable.includes(id);
 
 	// ---- 连接 ----
+	const mappedId = (c, model) => (c.mappingEnabled && c.mappings?.find((m) => m.model === model)?.id) || "";
+
+	/** 模型映射：默认收起；左边选内置模型，右边填供应商的完整模型 ID。 */
+	function mappingEditor(existing, providerId) {
+		let on = !!existing?.mappingEnabled;
+		let pairs = (existing?.mappings || []).map((m) => ({ ...m }));
+		const root = h("div", { class: "mapping" });
+		const blank = () => ({ model: "", id: "" });
+		function draw() {
+			const models = [...new Set(data.capabilities.filter((c) => c.provider === providerId()).map((c) => c.model))];
+			const taken = pairs.map((p) => p.model).filter(Boolean);
+			const rows = pairs.map((pair, index) => {
+				const select = h(
+					"select",
+					{ "aria-label": "内置模型", onchange: (e) => ((pair.model = e.target.value), draw()) },
+					h("option", { value: "" }, "选择内置模型"),
+					models.map((m) => h("option", { value: m, disabled: m !== pair.model && taken.includes(m) }, m)),
+				);
+				select.value = pair.model;
+				const input = h("input", {
+					type: "text",
+					maxlength: 200,
+					spellcheck: "false",
+					autocomplete: "off",
+					"aria-label": "供应商模型 ID",
+					placeholder: "供应商模型 ID",
+					value: pair.id,
+					oninput: (e) => (pair.id = e.target.value),
+				});
+				return h("div", { class: "pair" }, select, input, button("×", () => (pairs.splice(index, 1), draw()), "quiet", { "aria-label": "删除这对映射" }));
+			});
+			const start = () => {
+				if (!providerId()) return toast("请先选择接口协议", true);
+				on = true;
+				if (!pairs.length) pairs.push(blank());
+				draw();
+			};
+			root.replaceChildren(
+				h("div", { class: "mapping-head" }, h("span", {}, "模型映射"), button(on ? "关闭映射" : "开启映射", on ? () => ((on = false), draw()) : start, on ? "quiet" : "")),
+				h("small", {}, "供应商的模型名和内置名称不一样时使用，一对一对应。"),
+				...(on
+					? [
+							h("div", { class: "pair pair-title" }, h("span", {}, "内置模型"), h("span", {}, "供应商模型 ID"), h("span", {})),
+							...rows,
+							h("div", {}, button("添加一对", () => (pairs.push(blank()), draw()), "", { disabled: pairs.length >= models.length })),
+						]
+					: []),
+			);
+		}
+		draw();
+		return {
+			element: root,
+			/** 换了协议，内置模型清单跟着换，原来的行不再适用。 */
+			reset() {
+				pairs = on ? [blank()] : [];
+				draw();
+			},
+			/** 关闭时只提交开关，已保存的映射行原样保留。 */
+			value: () => (on ? { mappingEnabled: true, mappings: pairs.filter((p) => p.model || p.id.trim()) } : { mappingEnabled: false }),
+		};
+	}
+
 	function connectionForm(existing) {
 		let provider = existing ? existing.provider : "";
 		const name = h("input", { type: "text", maxlength: 40, value: existing?.name, placeholder: "例如：公司中转" });
@@ -133,6 +195,7 @@
 		const auth = h("select", {}, Object.entries(AUTH).map(([value, label]) => h("option", { value }, label)));
 		auth.value = existing?.auth || "default";
 		const error = h("p", { class: "form-error", role: "alert" });
+		const mapping = mappingEditor(existing, () => provider);
 
 		const protocols = h(
 			"fieldset",
@@ -150,7 +213,10 @@
 					const previous = providerOf(provider);
 					if (!url.value || url.value === previous.baseUrl) url.value = p.baseUrl;
 					if (!name.value || name.value === previous.label) name.value = p.label;
-					provider = p.provider;
+					if (provider !== p.provider) {
+						provider = p.provider;
+						mapping.reset();
+					}
 					for (const other of protocols.querySelectorAll(".protocol")) other.setAttribute("aria-pressed", "false");
 					item.setAttribute("aria-pressed", "true");
 				});
@@ -167,6 +233,7 @@
 			h("label", { class: "field" }, h("span", {}, "名称"), name, h("small", {}, "聊天里可以说“用某某连接画…”来指定它。")),
 			h("label", { class: "field" }, h("span", {}, "接口地址"), url, h("small", {}, "官方地址或兼容同一协议的中转地址，必须是 HTTPS。")),
 			h("label", { class: "field" }, h("span", {}, "API Key"), key, h("small", {}, "加密保存在服务器上，页面不会再读出来。")),
+			mapping.element,
 			h("details", {}, h("summary", {}, "高级：认证方式"), h("label", { class: "field" }, h("span", {}, "请求头"), auth)),
 			error,
 			h("footer", {}, button("取消", close, "quiet"), save),
@@ -175,7 +242,7 @@
 			event.preventDefault();
 			error.textContent = "";
 			if (!provider) return void (error.textContent = "请先选择接口协议");
-			const body = { name: name.value, baseUrl: url.value.trim(), auth: auth.value, apiKey: key.value };
+			const body = { name: name.value, baseUrl: url.value.trim(), auth: auth.value, apiKey: key.value, ...mapping.value() };
 			save.disabled = true;
 			try {
 				if (existing) await post("connection/update", { ...body, id: existing.id });
@@ -219,7 +286,7 @@
 				h("dd", {}, c.hint ? "···· " + c.hint : "已保存"),
 				c.auth !== "default" ? [h("dt", {}, "认证"), h("dd", {}, AUTH[c.auth])] : null,
 			),
-			h("div", { class: "pills" }, pill("启用 " + enabled + "/" + caps.length), checked, c.verified.length ? pill("生成过", "ok") : null),
+			h("div", { class: "pills" }, pill("启用 " + enabled + "/" + caps.length), checked, c.mappingEnabled && c.mappings?.length ? pill("映射 " + c.mappings.length) : null, c.verified.length ? pill("生成过", "ok") : null),
 			h(
 				"div",
 				{ class: "actions" },
@@ -277,7 +344,7 @@
 								"div",
 								{ class: "grow" },
 								h("strong", { class: "ellipsis", title: cap.description }, cap.label),
-								h("small", { class: "ellipsis" }, c.name + " · " + cap.model + (c.unavailable.includes(cap.id) ? " · 上次调用无权限，重新打开可再试" : "")),
+								h("small", { class: "ellipsis" }, c.name + " · " + cap.model + (mappedId(c, cap.model) ? " → " + mappedId(c, cap.model) : "") + (c.unavailable.includes(cap.id) ? " · 上次调用无权限，重新打开可再试" : "")),
 							),
 							h("button", {
 								type: "button",
