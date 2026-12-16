@@ -243,7 +243,7 @@
 					"ol",
 					{ class: "steps" },
 					h("li", {}, "选接口协议，填地址和 API Key"),
-					h("li", {}, "在聊天里发 /工坊 生成 加上你的描述"),
+					h("li", {}, "在聊天里发 /工坊 加上你的描述"),
 					h("li", {}, "看过确认单后发 /工坊 确认"),
 				),
 				button("添加连接", () => connectionForm(), "primary"),
@@ -390,7 +390,7 @@
 			),
 			jobs.length
 				? h("div", { class: "grid" }, jobs.map(jobCard))
-				: h("div", { class: "card empty" }, h("h2", {}, data.jobs.length ? "这一类暂时没有任务" : "还没有任务"), h("p", {}, "在聊天里发 /工坊 生成 开始第一次创作。")),
+				: h("div", { class: "card empty" }, h("h2", {}, data.jobs.length ? "这一类暂时没有任务" : "还没有任务"), h("p", {}, "在聊天里发 /工坊 加上你的描述，开始第一次创作。")),
 		);
 	}
 

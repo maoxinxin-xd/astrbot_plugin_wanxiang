@@ -9,9 +9,8 @@ from pathlib import Path
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, StarTools
-from astrbot.core.star.filter.command import GreedyStr
 
-from .wanxiang import delivery, media, text, web
+from .wanxiang import commands, delivery, media, text, web
 from .wanxiang.bridge import EngineError, NodeBridge
 
 PLUGIN_NAME = "astrbot_plugin_wanxiang"
@@ -129,42 +128,45 @@ class WanxiangPlugin(Star):
         previous = self._recent.get(key, (now, []))[1]
         self._recent[key] = (now, (previous + media.media_components(event.get_messages()))[-8:])
 
-    @filter.command_group("工坊")
-    def workshop(self):
-        """万象工坊"""
+    @filter.command(commands.COMMAND)
+    async def workshop(self, event: AstrMessageEvent):
+        """万象工坊：后面直接写想生成什么；帮助、模型、确认、取消、任务是管理指令"""
+        # 这条消息归本插件处理，不再交给对话模型闲聊。
+        event.should_call_llm(True)
+        # 自己取原文解析：指令参数解析会把换行压成空格。
+        action, argument = commands.parse(event.get_message_str())
+        handler = {
+            "help": self._help,
+            "create": self._create,
+            "confirm": self._confirm,
+            "cancel": self._cancel,
+            "tasks": self._tasks,
+            "models": self._models,
+        }[action]
+        async for result in handler(event, argument):
+            yield result
 
-    @workshop.command("帮助")
-    async def help(self, event: AstrMessageEvent):
-        """查看用法"""
+    async def _help(self, event: AstrMessageEvent, _: str):
         yield self._reply(event, text.HELP)
 
-    @workshop.command("生成")
-    async def create(self, event: AstrMessageEvent, prompt: GreedyStr):
-        """描述想要的图片、视频、音频或 3D 模型，确认后生成"""
-        event.should_call_llm(True)
+    async def _create(self, event: AstrMessageEvent, prompt: str):
         if not self._allowed(event):
             yield self._reply(event, self._denied(event))
             return
-        if not str(prompt).strip():
-            yield self._reply(event, "想生成什么？例如：/工坊 生成 画一张雨夜灯笼的竖版海报")
-            return
         yield self._reply(event, "🏮 正在挑模型、配参数…")
         try:
-            card = await self._plan(event, str(prompt))
+            card = await self._plan(event, prompt)
         except EngineError as error:
             card = f"❌ 没有生成任务\n{error}"
         yield self._reply(event, card)
 
-    @workshop.command("确认")
-    async def confirm(self, event: AstrMessageEvent, job_id: str = ""):
-        """开始生成待确认的任务"""
-        event.should_call_llm(True)
+    async def _confirm(self, event: AstrMessageEvent, job_id: str):
         if not self._allowed(event):
             yield self._reply(event, self._denied(event))
             return
         try:
             job = await self.bridge.call(
-                "job.confirm", {"id": job_id.lstrip("#"), **self._who(event)}, timeout=200
+                "job.confirm", {"id": job_id, **self._who(event)}, timeout=200
             )
         except EngineError as error:
             yield self._reply(event, str(error))
@@ -172,26 +174,20 @@ class WanxiangPlugin(Star):
         self._wake.set()
         yield self._reply(event, text.submitted(job))
 
-    @workshop.command("取消")
-    async def cancel(self, event: AstrMessageEvent, job_id: str = ""):
-        """放弃待确认的任务"""
-        event.should_call_llm(True)
+    async def _cancel(self, event: AstrMessageEvent, job_id: str):
         try:
-            job = await self.bridge.call("job.cancel", {"id": job_id.lstrip("#"), **self._who(event)})
+            job = await self.bridge.call("job.cancel", {"id": job_id, **self._who(event)})
             yield self._reply(event, f"⚪ 已取消 #{job['id']}，没有产生费用")
         except EngineError as error:
             yield self._reply(event, str(error))
 
-    @workshop.command("任务")
-    async def tasks(self, event: AstrMessageEvent, job_id: str = ""):
-        """查看最近任务，或按编号取回结果"""
-        event.should_call_llm(True)
+    async def _tasks(self, event: AstrMessageEvent, job_id: str):
         who = self._who(event)
         try:
             if not job_id:
                 yield self._reply(event, text.job_list(await self.bridge.call("job.list", who)))
                 return
-            query = {"id": job_id.lstrip("#"), **who}
+            query = {"id": job_id, **who}
             job = await self.bridge.call("job.get", query)
             if job["status"] == "delivery":
                 job = await self.bridge.call("job.retry", query, timeout=400)
@@ -209,10 +205,7 @@ class WanxiangPlugin(Star):
             yield event.chain_result(message.chain).use_markdown(False)
         await self.bridge.call("job.notified", {"id": job["id"]})
 
-    @workshop.command("模型")
-    async def models(self, event: AstrMessageEvent):
-        """查看可用模型"""
-        event.should_call_llm(True)
+    async def _models(self, event: AstrMessageEvent, _: str):
         if not self._allowed(event):
             yield self._reply(event, self._denied(event))
             return

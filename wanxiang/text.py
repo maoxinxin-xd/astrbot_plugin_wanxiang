@@ -19,7 +19,9 @@ STATUS = {
 
 HELP = """🏮 万象工坊 · 生成图片、视频、音频和 3D
 
-/工坊 生成 画一张雨夜灯笼的竖版海报
+/工坊 画一张雨夜灯笼的竖版海报
+　后面直接写想生成什么，先出确认单
+
 /工坊 确认　　开始生成（这一步才花钱）
 /工坊 取消　　放弃待确认的任务
 /工坊 任务　　看最近任务
@@ -83,7 +85,7 @@ def ago(created: int) -> str:
 
 def job_list(jobs: list[dict]) -> str:
     if not jobs:
-        return "还没有任务。发 /工坊 生成 加上你的描述试试。"
+        return "还没有任务。发 /工坊 加上你的描述试试。"
     lines = ["🗂 最近的任务"]
     for job in jobs:
         icon, name = STATUS.get(job["status"], ("•", job["status"]))
