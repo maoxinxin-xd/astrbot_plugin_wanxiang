@@ -31,3 +31,16 @@ def parse(message: str) -> tuple[str, str]:
     if matched:
         return _WITH_ID[matched[1]], (matched[2] or "").lstrip("#")
     return "create", rest
+
+
+# 同意生成的说法。确认会花钱，所以整句话只能由这些词组成，多出任何内容都当作新要求。
+_CONSENT = re.compile(
+    r"(?:好的?|可以|行|嗯+|对|是的?|确认|同意|没问题|ok(?:ay)?|yes|开始|生成|画|做|出图|来|冲|搞|"
+    r"就(?:按|照)?(?:这个|这样)|直接|现在|那就|那|就|吧|呀|啊|了|呢|哦|喔|啦|嘛|呗|的)+",
+    re.IGNORECASE,
+)
+
+
+def is_consent(message: str) -> bool:
+    words = re.sub(r"\[At:[^\]]*\]|[\s,，.。!！~～、…]+", "", message)
+    return bool(_CONSENT.fullmatch(words))

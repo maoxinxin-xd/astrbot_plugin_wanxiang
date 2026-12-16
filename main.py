@@ -16,7 +16,7 @@ from .wanxiang.bridge import EngineError, NodeBridge
 PLUGIN_NAME = "astrbot_plugin_wanxiang"
 RECENT_SECONDS = 180
 LLM_TOOLS = ("wanxiang_create", "wanxiang_confirm")
-# 同意的话很短；长消息多半是新要求，不能当成确认。
+# 同意的话很短。
 CONSENT_LIMIT = 30
 
 
@@ -264,7 +264,7 @@ class WanxiangPlugin(Star):
     @filter.llm_tool(name="wanxiang_confirm")
     async def wanxiang_confirm(self, event: AstrMessageEvent, job_id: str = ""):
         """开始生成万象工坊待确认的任务，会花费用户的供应商额度。
-        只有当用户这一条消息明确同意生成（如“可以”“确认”“生成吧”）时才调用；提问、修改要求、犹豫或在聊别的事时不要调用。
+        只有当用户这一条消息只是同意生成（如“可以”“确认”“生成吧”）时才调用；带图片、说了要画什么、提问、修改要求、犹豫或在聊别的事时不要调用。
 
         Args:
             job_id(string): 任务编号；只有一个待确认任务时可以留空
@@ -273,8 +273,17 @@ class WanxiangPlugin(Star):
             return "该用户没有使用万象工坊的权限。"
         if event.get_extra("wanxiang_planned"):
             return "确认单刚发出，用户还没看到。等用户下一条消息同意后再确认。"
-        if not event.is_at_or_wake_command or len(event.get_message_str().strip()) > CONSENT_LIMIT:
-            return "这条消息不能当作确认。请让用户单独回复“可以”（群里要 @ 机器人），或发 /工坊 确认。"
+        message = event.get_message_str().strip()
+        if (
+            not event.is_at_or_wake_command
+            or len(message) > CONSENT_LIMIT
+            or media.media_components(event.get_messages())
+            or not commands.is_consent(message)
+        ):
+            return (
+                "没有开始生成：这条消息不是单纯的同意。如果它带了图片或提出了要画什么，这是新需求，"
+                "请改为调用 wanxiang_create；否则请让用户单独回复“可以”（群里要 @ 机器人），或发 /工坊 确认。"
+            )
         try:
             job = await self.bridge.call(
                 "job.confirm", {"id": job_id.lstrip("#"), **self._who(event)}, timeout=200
@@ -317,7 +326,7 @@ class WanxiangPlugin(Star):
             listed = "、".join(f"#{j['id']}（{j['label']}，提示词：{text.clip(text.sent_prompt(j), 800)}）" for j in waiting)
             req.system_prompt += (
                 f"\n[万象工坊] 用户有待确认的生成任务：{listed}。"
-                "仅当用户这条消息明确同意生成时调用 wanxiang_confirm；回复里不要提任务编号。"
+                "仅当用户这条消息只是同意生成时调用 wanxiang_confirm；带图片或提出新画面要求时调用 wanxiang_create。回复里不要提任务编号。"
             )
 
     # ---- 后台跟进 ----

@@ -4,12 +4,39 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PIL import Image as PILImage
+
+from astrbot.api import logger
 from astrbot.api.event import MessageChain
 from astrbot.api.message_components import File, Image, Plain, Record, Video
 
 from . import text
 
 MAX_INLINE_TEXT = 1500
+# 大图上传常在平台的超时时间内传不完。
+COMPRESS_ABOVE = 1024 * 1024
+
+
+def sendable_image(path: str) -> str:
+    """大图另存一份同尺寸的 JPEG 用于发送，原图保留；带透明或处理失败时发原图。"""
+    source = Path(path)
+    try:
+        if source.stat().st_size <= COMPRESS_ABOVE:
+            return path
+        target = source.with_name(f"{source.stem}.send.jpg")
+        if not target.is_file():
+            with PILImage.open(source) as image:
+                if getattr(image, "is_animated", False):
+                    return path
+                if image.has_transparency_data and image.convert("RGBA").getchannel("A").getextrema()[0] < 255:
+                    return path
+                partial = target.with_suffix(".part")
+                image.convert("RGB").save(partial, "JPEG", quality=90)
+                partial.replace(target)
+        return str(target) if target.stat().st_size < source.stat().st_size else path
+    except (OSError, ValueError, PILImage.DecompressionBombError) as error:
+        logger.warning(f"[万象工坊] 图片压缩失败，发送原图: {error}")
+        return path
 
 
 def chain(*components) -> MessageChain:
@@ -22,7 +49,7 @@ def media_component(job: dict, index: int, file: dict):
     path, mime = file["path"], file.get("mime", "")
     name = f"wanxiang-{job['id']}-{index + 1}{Path(path).suffix}"
     if mime.startswith("image/"):
-        return Image.fromFileSystem(path)
+        return Image.fromFileSystem(sendable_image(path))
     if mime.startswith("video/"):
         return Video.fromFileSystem(path)
     # 配乐作为文件发送，避免被平台压成语音条。

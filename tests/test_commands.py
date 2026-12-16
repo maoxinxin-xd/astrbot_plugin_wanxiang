@@ -56,6 +56,14 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(commands.parse("工坊任务AB23CD"), ("tasks", "AB23CD"))
         self.assertEqual(commands.parse("工坊确认"), ("confirm", ""))
 
+    def test_only_plain_consent_confirms(self):
+        for message in ("可以", "好的", "确认", "生成吧", "可以，开始吧！", "嗯嗯 就这样", "OK", "那就画吧"):
+            with self.subTest(message):
+                self.assertTrue(commands.is_consent(message))
+        for message in ("给我生成一只猫", "我给你原图，生成吧", "画一只猫", "生成她的完整图片", "可以换个背景吗", "不可以", "先别生成", "好看吗", ""):
+            with self.subTest(message):
+                self.assertFalse(commands.is_consent(message))
+
     def test_help_text_has_no_removed_subcommand(self):
         self.assertNotIn("/工坊 生成", text.HELP + text.job_list([]))
 
