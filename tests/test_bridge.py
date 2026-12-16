@@ -67,6 +67,12 @@ class TextTest(unittest.TestCase):
         for part in ("#AB23CD", "Seedream 5 Pro", "我的方舟", "尺寸 2K", "实际提示词", "计费", "/工坊 确认"):
             self.assertIn(part, card)
 
+    def test_chat_footer_and_short_results(self):
+        job = {**self.job, "details": [["尺寸", "1024x1536"], ["张数", "2"]]}
+        self.assertEqual(text.footer(job), "Seedream 5 Pro · 竖版 1024x1536 · 张数 2 · 参考素材 1 个 · #AB23CD")
+        self.assertEqual(text.result_header({**job, "status": "succeeded"}), "🖼 好了 · #AB23CD")
+        self.assertNotIn("长" * 100, text.confirm_card({**job, "sentPrompt": "长" * 500}))
+
     def test_empty_states(self):
         self.assertIn("还没有任务", text.job_list([]))
         self.assertIn("还没有供应商连接", text.model_list({"connections": []}))

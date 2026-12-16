@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from astrbot.api import AstrBotConfig, logger
-from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.event import AstrMessageEvent, ResultContentType, filter
 from astrbot.api.star import Context, Star, StarTools
 
 from .wanxiang import commands, delivery, media, text, web
@@ -117,7 +117,7 @@ class WanxiangPlugin(Star):
             return []
         return await media.collect(components, self.data_dir / "references", EngineError)
 
-    async def _plan(self, event: AstrMessageEvent, prompt: str) -> str:
+    async def _plan(self, event: AstrMessageEvent, prompt: str) -> dict:
         provider_id = await self._provider_id(event.unified_msg_origin)
         files = await self._references(event)
         job = await self.bridge.call(
@@ -133,7 +133,7 @@ class WanxiangPlugin(Star):
         )
         # 记在这条消息上：同一轮里不允许对话模型出单后自己确认。
         event.set_extra("wanxiang_planned", True)
-        return text.confirm_card(job, chat_confirm=bool(self.config.get("enable_llm_tool")))
+        return job
 
     # ---- 指令 ----
     @filter.custom_filter(HasMedia)
@@ -178,9 +178,10 @@ class WanxiangPlugin(Star):
         if not self._allowed(event):
             yield self._reply(event, self._denied(event))
             return
-        yield self._reply(event, "🏮 正在挑模型、配参数…")
+        yield self._reply(event, "🏮 等一下，我配一下参数…")
         try:
-            card = await self._plan(event, prompt)
+            job = await self._plan(event, prompt)
+            card = text.confirm_card(job, chat_confirm=bool(self.config.get("enable_llm_tool")))
         except EngineError as error:
             card = f"❌ 没有生成任务\n{error}"
         yield self._reply(event, card)
@@ -241,7 +242,7 @@ class WanxiangPlugin(Star):
 
     @filter.llm_tool(name="wanxiang_create")
     async def wanxiang_create(self, event: AstrMessageEvent, prompt: str):
-        """用万象工坊生成图片、视频、音频或 3D 模型。只会向用户发出确认单，用户回复指令后才生成。
+        """用万象工坊生成图片、视频、音频或 3D 模型。只建立待确认任务，用户同意后才生成。
 
         Args:
             prompt(string): 完整的创作要求，保留用户指定的模型、连接、尺寸和时长
@@ -249,13 +250,15 @@ class WanxiangPlugin(Star):
         if not self._allowed(event):
             return "该用户没有使用万象工坊的权限。"
         try:
-            card = await self._plan(event, prompt)
+            job = await self._plan(event, prompt)
         except EngineError as error:
             return f"没有创建任务：{error}"
-        await event.send(delivery.chain(delivery.Plain(card)))
+        event.set_extra("wanxiang_footer", [*(event.get_extra("wanxiang_footer") or []), text.footer(job)])
         return (
-            "确认单已经发给用户，还没有开始生成。现在不要确认，也不要重复调用；"
-            "等用户看过后在下一条消息里明确同意，再调用 wanxiang_confirm。"
+            f"待确认任务 #{job['id']} 已建立，还没有开始生成。实际要发给模型的提示词：{text.sent_prompt(job)}\n"
+            "请用你平时说话的语气回复一两句：说说打算怎么做，问对方可不可以开始。"
+            "模型、尺寸和编号会自动附在你的回复后面，不要重复；不要贴完整提示词，对方问起再给。"
+            "现在不要调用 wanxiang_confirm，也不要重复调用本工具。"
         )
 
     @filter.llm_tool(name="wanxiang_confirm")
@@ -279,8 +282,26 @@ class WanxiangPlugin(Star):
         except EngineError as error:
             return f"没有开始生成：{error}"
         self._wake.set()
-        await event.send(delivery.chain(delivery.Plain(text.submitted(job))))
-        return "提交结果已经发给用户，不要重复确认，完成后结果会自动发送。"
+        if job["status"] == "failed":
+            await event.send(delivery.chain(delivery.Plain(text.submitted(job))))
+            return "提交失败，原因已经发给用户。不要自行重试。"
+        return (
+            "已经开始生成，完成后结果会自动发到这里。用你平时的语气简短告诉对方一句，"
+            "不要复述编号、模型和参数，不要说已经做完，也不要重复确认。"
+        )
+
+    @filter.on_decorating_result()
+    async def attach_footer(self, event: AstrMessageEvent):
+        """把模型、尺寸和编号接在对话模型的回复后面；流式回复已经发出，就单独补一行。"""
+        footer = event.get_extra("wanxiang_footer")
+        result = event.get_result()
+        if not footer or not result or not result.chain:
+            return
+        event.set_extra("wanxiang_footer", None)
+        if result.result_content_type == ResultContentType.STREAMING_FINISH:
+            await event.send(delivery.chain(delivery.Plain("\n".join(footer))))
+        else:
+            result.chain.append(delivery.Plain("\n\n" + "\n".join(footer)))
 
     @filter.on_llm_request()
     async def remind_pending(self, event: AstrMessageEvent, req):
@@ -293,10 +314,10 @@ class WanxiangPlugin(Star):
             return
         waiting = [j for j in jobs if j["status"] == "waiting" and j["umo"] == event.unified_msg_origin]
         if waiting:
-            listed = "、".join(f"#{j['id']}（{j['label']}：{text.clip(j['prompt'], 40)}）" for j in waiting)
+            listed = "、".join(f"#{j['id']}（{j['label']}，提示词：{text.clip(text.sent_prompt(j), 800)}）" for j in waiting)
             req.system_prompt += (
                 f"\n[万象工坊] 用户有待确认的生成任务：{listed}。"
-                "仅当用户这条消息明确同意生成时调用 wanxiang_confirm。"
+                "仅当用户这条消息明确同意生成时调用 wanxiang_confirm；对方想看提示词时原样给出。"
             )
 
     # ---- 后台跟进 ----
