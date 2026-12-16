@@ -5,5 +5,5 @@ short_desc: 多供应商的图片、视频、音频与 3D 生成工作台
 help: 发送 /工坊 帮助 查看用法
 version: 1.0.0
 author: maoxinxin-xd
-repo: https://github.com/xindong/astrbot_plugin_wanxiang
+repo: https://github.com/xindong/astrbot-plugin-wanxiang
 astrbot_version: ">=4.25,<5"
