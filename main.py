@@ -15,6 +15,9 @@ from .wanxiang.bridge import EngineError, NodeBridge
 
 PLUGIN_NAME = "astrbot_plugin_wanxiang"
 RECENT_SECONDS = 180
+LLM_TOOLS = ("wanxiang_create", "wanxiang_confirm")
+# 同意的话很短；长消息多半是新要求，不能当成确认。
+CONSENT_LIMIT = 30
 
 
 class HasMedia(filter.CustomFilter):
@@ -54,10 +57,9 @@ class WanxiangPlugin(Star):
         return {"access": self.config.get("access", "admin"), "llmTool": bool(self.config.get("enable_llm_tool"))}
 
     async def initialize(self):
-        if self.config.get("enable_llm_tool"):
-            self.context.activate_llm_tool("wanxiang_create")
-        else:
-            self.context.deactivate_llm_tool("wanxiang_create")
+        toggle = self.context.activate_llm_tool if self.config.get("enable_llm_tool") else self.context.deactivate_llm_tool
+        for name in LLM_TOOLS:
+            toggle(name)
         self._tracker = asyncio.create_task(self._track())
 
     async def terminate(self):
@@ -123,7 +125,9 @@ class WanxiangPlugin(Star):
             },
             timeout=300,
         )
-        return text.confirm_card(job)
+        # 记在这条消息上：同一轮里不允许对话模型出单后自己确认。
+        event.set_extra("wanxiang_planned", True)
+        return text.confirm_card(job, chat_confirm=bool(self.config.get("enable_llm_tool")))
 
     # ---- 指令 ----
     @filter.custom_filter(HasMedia)
@@ -243,7 +247,51 @@ class WanxiangPlugin(Star):
         except EngineError as error:
             return f"没有创建任务：{error}"
         await event.send(delivery.chain(delivery.Plain(card)))
-        return "确认单已经发给用户。只有用户自己回复 /工坊 确认 才会开始生成，不要声称已经在生成，也不要重复调用。"
+        return (
+            "确认单已经发给用户，还没有开始生成。现在不要确认，也不要重复调用；"
+            "等用户看过后在下一条消息里明确同意，再调用 wanxiang_confirm。"
+        )
+
+    @filter.llm_tool(name="wanxiang_confirm")
+    async def wanxiang_confirm(self, event: AstrMessageEvent, job_id: str = ""):
+        """开始生成万象工坊待确认的任务，会花费用户的供应商额度。
+        只有当用户这一条消息明确同意生成（如“可以”“确认”“生成吧”）时才调用；提问、修改要求、犹豫或在聊别的事时不要调用。
+
+        Args:
+            job_id(string): 任务编号；只有一个待确认任务时可以留空
+        """
+        if not self._allowed(event):
+            return "该用户没有使用万象工坊的权限。"
+        if event.get_extra("wanxiang_planned"):
+            return "确认单刚发出，用户还没看到。等用户下一条消息同意后再确认。"
+        if not event.is_at_or_wake_command or len(event.get_message_str().strip()) > CONSENT_LIMIT:
+            return "这条消息不能当作确认。请让用户单独回复“可以”（群里要 @ 机器人），或发 /工坊 确认。"
+        try:
+            job = await self.bridge.call(
+                "job.confirm", {"id": job_id.lstrip("#"), **self._who(event)}, timeout=200
+            )
+        except EngineError as error:
+            return f"没有开始生成：{error}"
+        self._wake.set()
+        await event.send(delivery.chain(delivery.Plain(text.submitted(job))))
+        return "提交结果已经发给用户，不要重复确认，完成后结果会自动发送。"
+
+    @filter.on_llm_request()
+    async def remind_pending(self, event: AstrMessageEvent, req):
+        """让对话模型知道有哪些待确认任务，包括用指令出的单。"""
+        if not self.config.get("enable_llm_tool") or not self._allowed(event):
+            return
+        try:
+            jobs = await self.bridge.call("job.list", {**self._who(event), "limit": 20})
+        except EngineError:
+            return
+        waiting = [j for j in jobs if j["status"] == "waiting" and j["umo"] == event.unified_msg_origin]
+        if waiting:
+            listed = "、".join(f"#{j['id']}（{j['label']}：{text.clip(j['prompt'], 40)}）" for j in waiting)
+            req.system_prompt += (
+                f"\n[万象工坊] 用户有待确认的生成任务：{listed}。"
+                "仅当用户这条消息明确同意生成时调用 wanxiang_confirm。"
+            )
 
     # ---- 后台跟进 ----
     async def _track(self):

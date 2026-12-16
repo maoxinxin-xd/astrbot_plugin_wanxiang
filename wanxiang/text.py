@@ -41,7 +41,7 @@ def kind_of(job: dict) -> tuple[str, str]:
     return KINDS.get(job.get("kind", ""), ("✨", "生成"))
 
 
-def confirm_card(job: dict) -> str:
+def confirm_card(job: dict, chat_confirm: bool = False) -> str:
     icon, kind = kind_of(job)
     lines = [f"{icon} {kind}待确认 · #{job['id']}", "", f"模型　{job['label']}", f"连接　{job['connection']}"]
     if job.get("details"):
@@ -49,7 +49,7 @@ def confirm_card(job: dict) -> str:
     if job.get("referenceCount"):
         lines.append(f"素材　{job['referenceCount']} 个参考")
     sent = job.get("sentPrompt") or job.get("prompt", "")
-    lines += ["", f"「{clip(sent, 300)}」", "", "▶ /工坊 确认　开始生成，供应商会按此计费", "✖ /工坊 取消　30 分钟内不确认自动作废"]
+    lines += ["", f"「{clip(sent, 300)}」", "", ("▶ 回复“可以”或 /工坊 确认　开始生成" if chat_confirm else "▶ /工坊 确认　开始生成") + "，供应商会按此计费", "✖ /工坊 取消　30 分钟内不确认自动作废"]
     return "\n".join(lines)
 
 
