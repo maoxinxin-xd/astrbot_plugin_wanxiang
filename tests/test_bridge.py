@@ -53,25 +53,30 @@ class TextTest(unittest.TestCase):
     job = {
         "id": "AB23CD",
         "kind": "image",
-        "label": "Seedream 5 Pro",
-        "connection": "我的方舟",
-        "details": [["尺寸", "2K"]],
-        "referenceCount": 1,
+        "capability": "image.gpt-image-2-6-sunburst",
+        "label": "GPT Image 2.6 Sunburst",
+        "connection": "我的连接",
+        "details": [["尺寸", "1536x2048"], ["质量", "high"], ["张数", "1"]],
         "prompt": "原话",
-        "sentPrompt": "实际提示词",
+        "sentPrompt": "实际提示词" * 40,
         "status": "waiting",
     }
 
-    def test_confirm_card_shows_cost_relevant_facts(self):
-        card = text.confirm_card(self.job)
-        for part in ("#AB23CD", "Seedream 5 Pro", "我的方舟", "尺寸 2K", "实际提示词", "计费", "/工坊 确认"):
-            self.assertIn(part, card)
+    def test_proposal_has_prompt_capability_and_size_only(self):
+        self.assertEqual(
+            text.proposal(self.job),
+            "你说开始，我就用这个提示词生成咯：\n" + "实际提示词" * 40 + "\n\nimage.gpt-image-2-6-sunburst，1536x2048",
+        )
+        self.assertIn("/工坊 确认", text.confirm_card(self.job))
 
-    def test_chat_footer_and_short_results(self):
-        job = {**self.job, "details": [["尺寸", "1024x1536"], ["张数", "2"]]}
-        self.assertEqual(text.footer(job), "Seedream 5 Pro · 竖版 1024x1536 · 张数 2 · 参考素材 1 个 · #AB23CD")
-        self.assertEqual(text.result_header({**job, "status": "succeeded"}), "🖼 好了 · #AB23CD")
-        self.assertNotIn("长" * 100, text.confirm_card({**job, "sentPrompt": "长" * 500}))
+    def test_chat_replies_have_no_icon_or_job_id(self):
+        replies = [text.confirm_card(self.job, True), text.HELP]
+        replies += [text.submitted(self.job), text.submitted({**self.job, "status": "failed", "reason": "原因"})]
+        replies += [text.result_header({**self.job, "status": status}) for status in text.STATUS]
+        for reply in replies:
+            self.assertNotIn("AB23CD", reply)
+            self.assertFalse(any(ord(char) > 0x1F000 for char in reply), reply)
+        self.assertEqual(text.result_header({**self.job, "status": "succeeded"}), "好了，正在发给你～")
 
     def test_empty_states(self):
         self.assertIn("还没有任务", text.job_list([]))

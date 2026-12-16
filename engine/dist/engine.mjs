@@ -18306,6 +18306,8 @@ function createEngine(options) {
       const checked = validateScenarioInput(def, scenario, expand(input, assets));
       if (!checked.ok) throw new UserError("\u53C2\u6570\u6CA1\u6709\u901A\u8FC7\u6A21\u578B\u6821\u9A8C\uFF1A" + checked.issues.join(" ").slice(0, 200));
       const now = Date.now();
+      for (const old of rows("WHERE status='waiting' AND user=?", p.userId))
+        if (old.umo === p.umo) close(old, "cancelled", "\u5DF2\u88AB\u65B0\u7684\u786E\u8BA4\u5355\u53D6\u4EE3");
       const job = record({
         id: newId(),
         status: "waiting",

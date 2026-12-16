@@ -4,20 +4,23 @@ from __future__ import annotations
 
 import time
 
-KINDS = {"image": ("🖼", "图片"), "video": ("🎬", "视频"), "audio": ("🎵", "音频"), "model3d": ("🧊", "3D 模型")}
+KINDS = {"image": "图片", "video": "视频", "audio": "音频", "model3d": "3D 模型"}
 STATUS = {
-    "waiting": ("🟡", "待确认"),
-    "submitting": ("🔵", "提交中"),
-    "running": ("🔵", "生成中"),
-    "succeeded": ("✅", "已完成"),
-    "failed": ("❌", "失败"),
-    "unknown": ("⚠️", "待核实"),
-    "delivery": ("📥", "结果待取回"),
-    "cancelled": ("⚪", "已取消"),
-    "expired": ("⚪", "已过期"),
+    "waiting": "待确认",
+    "submitting": "提交中",
+    "running": "生成中",
+    "succeeded": "已完成",
+    "failed": "失败",
+    "unknown": "待核实",
+    "delivery": "结果待取回",
+    "cancelled": "已取消",
+    "expired": "已过期",
 }
+# 确认单里要念出来的参数：比例、尺寸，以及明显影响费用的时长和张数。
+SHOWN = ("尺寸", "画幅", "清晰度", "时长(秒)", "张数")
+PROMPT_LIMIT = 1500
 
-HELP = """🏮 万象工坊 · 生成图片、视频、音频和 3D
+HELP = """万象工坊 · 生成图片、视频、音频和 3D
 
 /工坊 画一张雨夜灯笼的竖版海报
 　后面直接写想生成什么，先出确认单
@@ -37,68 +40,44 @@ def clip(value: str, limit: int) -> str:
     return value if len(value) <= limit else value[: limit - 1] + "…"
 
 
-def kind_of(job: dict) -> tuple[str, str]:
-    return KINDS.get(job.get("kind", ""), ("✨", "生成"))
-
-
-def orientation(size: str) -> str:
-    width, _, height = size.partition("x")
-    if not (width.isdigit() and height.isdigit()):
-        return f"尺寸 {size}"
-    w, h = int(width), int(height)
-    return f"{'方图' if w == h else '竖版' if h > w else '横版'} {size}"
-
-
-def facts(job: dict) -> list[str]:
-    """影响效果和费用的几项，由插件给出，不让对话模型转述。"""
-    parts = [job["label"]]
-    for name, value in job.get("details") or []:
-        parts.append(orientation(value) if name == "尺寸" else f"{name} {value}")
-    if job.get("referenceCount"):
-        parts.append(f"参考素材 {job['referenceCount']} 个")
-    return parts
-
-
-def footer(job: dict) -> str:
-    """对话里出单时附在回复末尾的一行。"""
-    return " · ".join([*facts(job), f"#{job['id']}"])
-
-
 def sent_prompt(job: dict) -> str:
     return job.get("sentPrompt") or job.get("prompt", "")
 
 
+def proposal(job: dict) -> str:
+    """出单时给用户看的内容：实际提示词、能力 id、比例或尺寸。"""
+    prompt = sent_prompt(job).strip()
+    if len(prompt) > PROMPT_LIMIT:
+        prompt = prompt[: PROMPT_LIMIT - 1] + "…"
+    facts = [job["capability"]]
+    for name, value in job.get("details") or []:
+        if name not in SHOWN or (name == "张数" and value == "1"):
+            continue
+        facts.append(f"{value} 秒" if name == "时长(秒)" else f"{value} 张" if name == "张数" else value)
+    return f"你说开始，我就用这个提示词生成咯：\n{prompt}\n\n{'，'.join(facts)}"
+
+
 def confirm_card(job: dict, chat_confirm: bool = False) -> str:
-    icon, _ = kind_of(job)
-    verb = "画" if job.get("kind") == "image" else "做"
     confirm = "回复“可以”或发 /工坊 确认" if chat_confirm else "发 /工坊 确认"
-    return "\n".join(
-        [
-            f"{icon} 这个我打算这么{verb}（#{job['id']}）",
-            f"「{clip(sent_prompt(job), 90)}」",
-            " · ".join([*facts(job), job["connection"]]),
-            "",
-            f"可以的话{confirm}，供应商会按此计费；不要就发 /工坊 取消。",
-        ]
-    )
+    return f"{proposal(job)}\n{confirm}开始（供应商会计费），不要就发 /工坊 取消。"
 
 
 def submitted(job: dict) -> str:
     if job.get("status") == "failed":
-        return f"❌ #{job['id']} 没有提交\n{job.get('reason', '')}"
-    return f"好，开始了（#{job['id']}），做好就发到这里。"
+        return f"没有提交成功：{job.get('reason', '')}"
+    return "好，开始了，做好就发给你。"
 
 
 def result_header(job: dict) -> str:
-    icon, name = STATUS.get(job["status"], ("•", job["status"]))
-    kind_icon, kind = kind_of(job)
-    if job["status"] == "succeeded":
-        return f"{kind_icon} 好了 · #{job['id']}"
-    lines = [f"{icon} #{job['id']} {kind}{name} · {job.get('label', '')}"]
+    status = job["status"]
+    if status == "succeeded":
+        return "好了，正在发给你～"
+    kind = KINDS.get(job.get("kind", ""), "")
+    lines = [f"{kind}{STATUS.get(status, status)}"]
     if job.get("reason"):
         lines.append(job["reason"])
-    if job["status"] == "delivery":
-        lines.append(f"发 /工坊 任务 {job['id']} 重新取回，不会重新生成。")
+    if status == "delivery":
+        lines.append("发 /工坊 任务 找到它的编号重新取回，不会重新生成。")
     return "\n".join(lines)
 
 
@@ -116,10 +95,10 @@ def ago(created: int) -> str:
 def job_list(jobs: list[dict]) -> str:
     if not jobs:
         return "还没有任务。发 /工坊 加上你的描述试试。"
-    lines = ["🗂 最近的任务"]
+    lines = ["最近的任务"]
     for job in jobs:
-        icon, name = STATUS.get(job["status"], ("•", job["status"]))
-        lines += ["", f"{icon} #{job['id']}　{name} · {ago(job['created'])}", f"　{job['label']}｜{clip(job.get('prompt'), 28)}"]
+        name = STATUS.get(job["status"], job["status"])
+        lines += ["", f"#{job['id']}　{name} · {ago(job['created'])}", f"　{job['label']}｜{clip(job.get('prompt'), 28)}"]
     lines += ["", "发 /工坊 任务 编号 查看或取回"]
     return "\n".join(lines)
 
@@ -140,8 +119,8 @@ def model_list(state: dict) -> str:
             groups.setdefault(capability["kind"], []).append(f"　{capability['label']}（{connection['name']}）{star}")
     if not groups:
         return "现有连接下的能力都停用了。"
-    lines = ["🧰 可用模型（★ 为默认）"]
-    for kind, (icon, name) in KINDS.items():
+    lines = ["可用模型（★ 为默认）"]
+    for kind, name in KINDS.items():
         if kind in groups:
-            lines += ["", f"{icon} {name}", *groups[kind]]
+            lines += ["", name, *groups[kind]]
     return "\n".join(lines)

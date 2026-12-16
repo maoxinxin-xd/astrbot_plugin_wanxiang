@@ -93,7 +93,7 @@ class WanxiangPlugin(Star):
     def _denied(self, event: AstrMessageEvent) -> str:
         group = event.get_group_id()
         return (
-            "🔒 生成会花供应商额度，目前只有管理员能用。\n"
+            "生成会花供应商额度，目前只有管理员能用。\n"
             f"你的 ID：{event.get_sender_id()}\n"
             + (f"本群 ID：{group}（加到插件配置的“开放群聊”里，本群所有人可用）\n" if group else "")
             +
@@ -178,12 +178,12 @@ class WanxiangPlugin(Star):
         if not self._allowed(event):
             yield self._reply(event, self._denied(event))
             return
-        yield self._reply(event, "🏮 等一下，我配一下参数…")
+        yield self._reply(event, "等一下，我配一下参数…")
         try:
             job = await self._plan(event, prompt)
             card = text.confirm_card(job, chat_confirm=bool(self.config.get("enable_llm_tool")))
         except EngineError as error:
-            card = f"❌ 没有生成任务\n{error}"
+            card = f"没有生成任务：{error}"
         yield self._reply(event, card)
 
     async def _confirm(self, event: AstrMessageEvent, job_id: str):
@@ -202,8 +202,8 @@ class WanxiangPlugin(Star):
 
     async def _cancel(self, event: AstrMessageEvent, job_id: str):
         try:
-            job = await self.bridge.call("job.cancel", {"id": job_id, **self._who(event)})
-            yield self._reply(event, f"⚪ 已取消 #{job['id']}，没有产生费用")
+            await self.bridge.call("job.cancel", {"id": job_id, **self._who(event)})
+            yield self._reply(event, "好，取消了，没有产生费用。")
         except EngineError as error:
             yield self._reply(event, str(error))
 
@@ -253,11 +253,11 @@ class WanxiangPlugin(Star):
             job = await self._plan(event, prompt)
         except EngineError as error:
             return f"没有创建任务：{error}"
-        event.set_extra("wanxiang_footer", [*(event.get_extra("wanxiang_footer") or []), text.footer(job)])
+        event.set_extra("wanxiang_footer", [*(event.get_extra("wanxiang_footer") or []), text.proposal(job)])
         return (
-            f"待确认任务 #{job['id']} 已建立，还没有开始生成。实际要发给模型的提示词：{text.sent_prompt(job)}\n"
-            "请用你平时说话的语气回复一两句：说说打算怎么做，问对方可不可以开始。"
-            "模型、尺寸和编号会自动附在你的回复后面，不要重复；不要贴完整提示词，对方问起再给。"
+            "待确认任务已建立，还没有开始生成。"
+            "请用你平时说话的语气只回一句简短的话。紧接着系统会自动发出提示词、模型和尺寸并征求同意，"
+            "所以你不要描述画面细节、不要复述这些内容、不要问可不可以开始，也不要提任务编号。"
             "现在不要调用 wanxiang_confirm，也不要重复调用本工具。"
         )
 
@@ -299,9 +299,9 @@ class WanxiangPlugin(Star):
             return
         event.set_extra("wanxiang_footer", None)
         if result.result_content_type == ResultContentType.STREAMING_FINISH:
-            await event.send(delivery.chain(delivery.Plain("\n".join(footer))))
+            await event.send(delivery.chain(delivery.Plain("\n\n".join(footer))))
         else:
-            result.chain.append(delivery.Plain("\n\n" + "\n".join(footer)))
+            result.chain.append(delivery.Plain("\n\n" + "\n\n".join(footer)))
 
     @filter.on_llm_request()
     async def remind_pending(self, event: AstrMessageEvent, req):
@@ -317,7 +317,7 @@ class WanxiangPlugin(Star):
             listed = "、".join(f"#{j['id']}（{j['label']}，提示词：{text.clip(text.sent_prompt(j), 800)}）" for j in waiting)
             req.system_prompt += (
                 f"\n[万象工坊] 用户有待确认的生成任务：{listed}。"
-                "仅当用户这条消息明确同意生成时调用 wanxiang_confirm；对方想看提示词时原样给出。"
+                "仅当用户这条消息明确同意生成时调用 wanxiang_confirm；回复里不要提任务编号。"
             )
 
     # ---- 后台跟进 ----

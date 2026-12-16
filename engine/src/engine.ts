@@ -343,6 +343,9 @@ export function createEngine(options: EngineOptions) {
 			if (!checked.ok) throw new UserError("参数没有通过模型校验：" + checked.issues.join(" ").slice(0, 200));
 
 			const now = Date.now();
+			// 聊天里不显示编号，“可以”必须只有一个指向：新单顶掉同一会话里自己的旧单。
+			for (const old of rows("WHERE status='waiting' AND user=?", p.userId))
+				if (old.umo === p.umo) close(old, "cancelled", "已被新的确认单取代");
 			const job = record({
 				id: newId(),
 				status: "waiting",

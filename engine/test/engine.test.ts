@@ -253,6 +253,19 @@ test("模型映射严格一对一", async () => {
 	await s.engine.close();
 });
 
+test("新确认单顶掉同一会话里的旧单，不影响别的会话", async () => {
+	const s = setup();
+	await addConnection(s.call);
+	const first = await s.call("job.plan", { prompt: "画一只猫", ...who });
+	const elsewhere = await s.call("job.plan", { prompt: "画一只猫", ...who, umo: "qq:GroupMessage:g1" });
+	const second = await s.call("job.plan", { prompt: "画一只狗", ...who });
+	assert.equal((await s.call("job.get", { id: first.id, userId: "u1" })).status, "cancelled");
+	assert.equal((await s.call("job.get", { id: elsewhere.id, userId: "u1" })).status, "waiting");
+	assert.equal((await s.call("job.confirm", { umo: who.umo, userId: "u1" })).id, second.id);
+	await settle(s.call);
+	await s.engine.close();
+});
+
 test("参数摘要能读到嵌套字段", () => {
 	assert.deepEqual(describeParams({ generationConfig: { imageConfig: { aspectRatio: "2:3", imageSize: "1K" } } }), [
 		["画幅", "2:3"],
