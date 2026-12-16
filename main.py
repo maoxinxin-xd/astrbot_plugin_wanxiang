@@ -1,0 +1,272 @@
+"""万象工坊：在 AstrBot 里用自己的供应商密钥生成图片、视频、音频和 3D 模型。"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from pathlib import Path
+
+from astrbot.api import AstrBotConfig, logger
+from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.star import Context, Star, StarTools
+from astrbot.core.star.filter.command import GreedyStr
+
+from .wanxiang import delivery, media, text, web
+from .wanxiang.bridge import EngineError, NodeBridge
+
+PLUGIN_NAME = "astrbot_plugin_wanxiang"
+RECENT_SECONDS = 180
+
+
+class HasMedia(filter.CustomFilter):
+    """只匹配纯素材消息（没有文字），用来记住「刚发过的图」。"""
+
+    def filter(self, event: AstrMessageEvent, cfg) -> bool:
+        return not event.get_message_str().strip() and bool(media.media_components(event.get_messages()))
+
+
+class WanxiangPlugin(Star):
+    def __init__(self, context: Context, config: AstrBotConfig):
+        super().__init__(context)
+        self.config = config
+        self.data_dir = Path(StarTools.get_data_dir(PLUGIN_NAME))
+        self.bridge = NodeBridge(
+            Path(__file__).parent / "engine" / "dist" / "engine.mjs",
+            self.data_dir,
+            self._plan_llm,
+            logger,
+            str(config.get("node_path", "") or ""),
+        )
+        self._recent: dict[tuple[str, str], tuple[float, list]] = {}
+        self._wake = asyncio.Event()
+        self._tracker: asyncio.Task | None = None
+        web.register(context, PLUGIN_NAME, self.bridge, self._settings)
+
+    def _settings(self) -> dict:
+        return {"access": self.config.get("access", "admin"), "llmTool": bool(self.config.get("enable_llm_tool"))}
+
+    async def initialize(self):
+        if self.config.get("enable_llm_tool"):
+            self.context.activate_llm_tool("wanxiang_create")
+        else:
+            self.context.deactivate_llm_tool("wanxiang_create")
+        self._tracker = asyncio.create_task(self._track())
+
+    async def terminate(self):
+        if self._tracker:
+            self._tracker.cancel()
+        await self.bridge.close()
+
+    # ---- 规划模型 ----
+    async def _plan_llm(self, prompt: str, provider_id: str | None) -> str:
+        if not provider_id:
+            raise EngineError("没有可用的对话模型。请在 AstrBot 配置一个，或在插件配置里指定规划模型")
+        response = await self.context.llm_generate(chat_provider_id=provider_id, prompt=prompt)
+        return response.completion_text or ""
+
+    async def _provider_id(self, umo: str) -> str:
+        configured = str(self.config.get("planner_provider_id", "") or "").strip()
+        if configured:
+            return configured
+        try:
+            return await self.context.get_current_chat_provider_id(umo) or ""
+        except Exception:
+            return ""
+
+    # ---- 通用 ----
+    def _allowed(self, event: AstrMessageEvent) -> bool:
+        return self.config.get("access", "admin") == "everyone" or event.is_admin()
+
+    def _denied(self, event: AstrMessageEvent) -> str:
+        return (
+            "🔒 生成会花供应商额度，目前只有管理员能用。\n"
+            f"你的 ID：{event.get_sender_id()}\n"
+            "请把它加到 AstrBot 的管理员 ID 里，或在插件配置中把使用范围改成“所有人”。"
+        )
+
+    @staticmethod
+    def _who(event: AstrMessageEvent) -> dict:
+        return {"umo": event.unified_msg_origin, "userId": str(event.get_sender_id())}
+
+    def _reply(self, event: AstrMessageEvent, content: str):
+        return event.plain_result(content).use_markdown(False)
+
+    async def _references(self, event: AstrMessageEvent) -> list[dict]:
+        key = (event.unified_msg_origin, str(event.get_sender_id()))
+        components = media.media_components(event.get_messages())
+        recent = self._recent.pop(key, None)
+        if not components and recent and time.time() - recent[0] < RECENT_SECONDS:
+            components = recent[1]
+        if not components:
+            return []
+        return await media.collect(components, self.data_dir / "references", EngineError)
+
+    async def _plan(self, event: AstrMessageEvent, prompt: str) -> str:
+        provider_id = await self._provider_id(event.unified_msg_origin)
+        files = await self._references(event)
+        job = await self.bridge.call(
+            "job.plan",
+            {
+                "prompt": prompt,
+                "files": files,
+                "providerId": provider_id,
+                "userName": event.get_sender_name(),
+                **self._who(event),
+            },
+            timeout=300,
+        )
+        return text.confirm_card(job)
+
+    # ---- 指令 ----
+    @filter.custom_filter(HasMedia)
+    async def remember_media(self, event: AstrMessageEvent):
+        """记住使用者刚发的素材，供紧接着的指令引用。"""
+        if not self._allowed(event):
+            return
+        now = time.time()
+        self._recent = {k: v for k, v in self._recent.items() if now - v[0] < RECENT_SECONDS}
+        key = (event.unified_msg_origin, str(event.get_sender_id()))
+        previous = self._recent.get(key, (now, []))[1]
+        self._recent[key] = (now, (previous + media.media_components(event.get_messages()))[-8:])
+
+    @filter.command_group("工坊")
+    def workshop(self):
+        """万象工坊"""
+
+    @workshop.command("帮助")
+    async def help(self, event: AstrMessageEvent):
+        """查看用法"""
+        yield self._reply(event, text.HELP)
+
+    @workshop.command("生成")
+    async def create(self, event: AstrMessageEvent, prompt: GreedyStr):
+        """描述想要的图片、视频、音频或 3D 模型，确认后生成"""
+        event.should_call_llm(True)
+        if not self._allowed(event):
+            yield self._reply(event, self._denied(event))
+            return
+        if not str(prompt).strip():
+            yield self._reply(event, "想生成什么？例如：/工坊 生成 画一张雨夜灯笼的竖版海报")
+            return
+        yield self._reply(event, "🏮 正在挑模型、配参数…")
+        try:
+            card = await self._plan(event, str(prompt))
+        except EngineError as error:
+            card = f"❌ 没有生成任务\n{error}"
+        yield self._reply(event, card)
+
+    @workshop.command("确认")
+    async def confirm(self, event: AstrMessageEvent, job_id: str = ""):
+        """开始生成待确认的任务"""
+        event.should_call_llm(True)
+        if not self._allowed(event):
+            yield self._reply(event, self._denied(event))
+            return
+        try:
+            job = await self.bridge.call(
+                "job.confirm", {"id": job_id.lstrip("#"), **self._who(event)}, timeout=200
+            )
+        except EngineError as error:
+            yield self._reply(event, str(error))
+            return
+        self._wake.set()
+        yield self._reply(event, text.submitted(job))
+
+    @workshop.command("取消")
+    async def cancel(self, event: AstrMessageEvent, job_id: str = ""):
+        """放弃待确认的任务"""
+        event.should_call_llm(True)
+        try:
+            job = await self.bridge.call("job.cancel", {"id": job_id.lstrip("#"), **self._who(event)})
+            yield self._reply(event, f"⚪ 已取消 #{job['id']}，没有产生费用")
+        except EngineError as error:
+            yield self._reply(event, str(error))
+
+    @workshop.command("任务")
+    async def tasks(self, event: AstrMessageEvent, job_id: str = ""):
+        """查看最近任务，或按编号取回结果"""
+        event.should_call_llm(True)
+        who = self._who(event)
+        try:
+            if not job_id:
+                yield self._reply(event, text.job_list(await self.bridge.call("job.list", who)))
+                return
+            query = {"id": job_id.lstrip("#"), **who}
+            job = await self.bridge.call("job.get", query)
+            if job["status"] == "delivery":
+                job = await self.bridge.call("job.retry", query, timeout=400)
+        except EngineError as error:
+            yield self._reply(event, str(error))
+            return
+        if job["status"] in ("waiting", "running", "submitting"):
+            yield self._reply(event, text.result_header(job))
+            return
+        # 别的会话发起的任务结果不在群里公开。
+        if job["umo"] != event.unified_msg_origin and not event.is_private_chat():
+            yield self._reply(event, "这个任务来自别的会话，请在原会话或私聊里取回。")
+            return
+        for message in delivery.result_messages(job):
+            yield event.chain_result(message.chain).use_markdown(False)
+        await self.bridge.call("job.notified", {"id": job["id"]})
+
+    @workshop.command("模型")
+    async def models(self, event: AstrMessageEvent):
+        """查看可用模型"""
+        event.should_call_llm(True)
+        if not self._allowed(event):
+            yield self._reply(event, self._denied(event))
+            return
+        try:
+            yield self._reply(event, text.model_list(await self.bridge.call("state")))
+        except EngineError as error:
+            yield self._reply(event, str(error))
+
+    @filter.llm_tool(name="wanxiang_create")
+    async def wanxiang_create(self, event: AstrMessageEvent, prompt: str):
+        """用万象工坊生成图片、视频、音频或 3D 模型。只会向用户发出确认单，用户回复指令后才生成。
+
+        Args:
+            prompt(string): 完整的创作要求，保留用户指定的模型、连接、尺寸和时长
+        """
+        if not self._allowed(event):
+            return "该用户没有使用万象工坊的权限。"
+        try:
+            card = await self._plan(event, prompt)
+        except EngineError as error:
+            return f"没有创建任务：{error}"
+        await event.send(delivery.chain(delivery.Plain(card)))
+        return "确认单已经发给用户。只有用户自己回复 /工坊 确认 才会开始生成，不要声称已经在生成，也不要重复调用。"
+
+    # ---- 后台跟进 ----
+    async def _track(self):
+        delay = 1.0
+        while True:
+            try:
+                await asyncio.wait_for(self._wake.wait(), delay)
+            except asyncio.TimeoutError:
+                pass
+            self._wake.clear()
+            try:
+                state = await self.bridge.call("job.sync", timeout=900)
+                for job in state["ready"]:
+                    await self._push(job)
+                delay = 5.0 if state["running"] else 60.0
+            except asyncio.CancelledError:
+                raise
+            except EngineError as error:
+                logger.warning(f"[万象工坊] 暂时无法跟进任务: {error}")
+                delay = 60.0
+            except Exception as error:
+                logger.error(f"[万象工坊] 跟进任务出错: {type(error).__name__}: {error}")
+                delay = 60.0
+
+    async def _push(self, job: dict):
+        """主动发回原会话。只尝试一次，发不出去的可按编号取回。"""
+        try:
+            for message in delivery.result_messages(job):
+                if not await self.context.send_message(job["umo"], message):
+                    logger.warning(f"[万象工坊] #{job['id']} 找不到原会话的平台，结果保留待取回")
+                    break
+        except Exception as error:
+            logger.warning(f"[万象工坊] #{job['id']} 主动发送失败: {type(error).__name__}: {error}")
+        await self.bridge.call("job.notified", {"id": job["id"]})

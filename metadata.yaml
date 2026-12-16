@@ -1,0 +1,9 @@
+name: astrbot_plugin_wanxiang
+display_name: 万象工坊
+desc: 接入自己的供应商密钥，在聊天里生成图片、视频、音频和 3D 模型。确认后才计费，长任务完成后自动发回。
+short_desc: 多供应商的图片、视频、音频与 3D 生成工作台
+help: 发送 /工坊 帮助 查看用法
+version: 1.0.0
+author: maoxinxin-xd
+repo: https://github.com/xindong/astrbot_plugin_wanxiang
+astrbot_version: ">=4.25,<5"

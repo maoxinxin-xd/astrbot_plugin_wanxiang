@@ -1,0 +1,29 @@
+{
+  "access": {
+    "description": "谁可以生成",
+    "type": "string",
+    "options": ["admin", "everyone"],
+    "labels": ["仅管理员", "所有人"],
+    "default": "admin",
+    "hint": "生成会消耗你的供应商额度。开放给所有人后，群成员确认即可花费。"
+  },
+  "planner_provider_id": {
+    "description": "规划模型",
+    "type": "string",
+    "_special": "select_provider",
+    "default": "",
+    "hint": "用来挑模型、配参数的对话模型。留空时使用当前会话的模型。"
+  },
+  "enable_llm_tool": {
+    "description": "允许对话模型自动调用",
+    "type": "bool",
+    "default": false,
+    "hint": "开启后直接说“画一张…”也会出确认单。若装了其他生图插件，两者可能互相抢。修改后重载插件生效。"
+  },
+  "node_path": {
+    "description": "Node.js 路径",
+    "type": "string",
+    "default": "",
+    "hint": "留空时使用系统里的 node。需要 22.13 或更高版本。"
+  }
+}
