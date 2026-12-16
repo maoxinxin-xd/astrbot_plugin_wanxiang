@@ -24,6 +24,15 @@ class HasMedia(filter.CustomFilter):
         return not event.get_message_str().strip() and bool(media.media_components(event.get_messages()))
 
 
+class IsUnspaced(filter.CustomFilter):
+    """匹配「/工坊一只猫」：指令匹配要求空格，这里补上不带空格的写法。"""
+
+    def filter(self, event: AstrMessageEvent, cfg) -> bool:
+        return event.is_at_or_wake_command and commands.is_unspaced(
+            event.get_message_str(), event.message_obj.message_str, cfg.get("wake_prefix", [])
+        )
+
+
 class WanxiangPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
@@ -144,6 +153,12 @@ class WanxiangPlugin(Star):
             "models": self._models,
         }[action]
         async for result in handler(event, argument):
+            yield result
+
+    @filter.custom_filter(IsUnspaced)
+    async def workshop_unspaced(self, event: AstrMessageEvent):
+        """同 /工坊，描述紧跟在后面"""
+        async for result in self.workshop(event):
             yield result
 
     async def _help(self, event: AstrMessageEvent, _: str):

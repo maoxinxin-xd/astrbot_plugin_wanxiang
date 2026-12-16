@@ -36,12 +36,25 @@ class ParseTest(unittest.TestCase):
             "取消背景里的路人",
             "取消 背景里的路人",
             "任务 失败时的表情包",
-            "任务AB23CD",
+            "任务失败时的表情包",
             "任务 AB23CD 的海报",
             "一张海报\n标题：夏日  祭",
         ):
             with self.subTest(prompt):
                 self.assertEqual(commands.parse(f"工坊 {prompt}"), ("create", prompt))
+
+    def test_unspaced_needs_the_wake_prefix(self):
+        self.assertTrue(commands.is_unspaced("工坊一只猫", "/工坊一只猫", ["/"]))
+        for message, original in (
+            ("工坊很好看", "工坊很好看"),
+            ("工坊 一只猫", "/工坊 一只猫"),
+            ("工坊", "/工坊"),
+            ("聊聊工坊", "/聊聊工坊"),
+        ):
+            with self.subTest(original):
+                self.assertFalse(commands.is_unspaced(message, original, ["/"]))
+        self.assertEqual(commands.parse("工坊任务AB23CD"), ("tasks", "AB23CD"))
+        self.assertEqual(commands.parse("工坊确认"), ("confirm", ""))
 
     def test_help_text_has_no_removed_subcommand(self):
         self.assertNotIn("/工坊 生成", text.HELP + text.job_list([]))

@@ -9,7 +9,15 @@ COMMAND = "工坊"
 _JOB_ID = r"(?:[A-Za-z0-9]{6}|#[A-Za-z0-9]+)"
 _ALONE = {"帮助": "help", "模型": "models"}
 _WITH_ID = {"确认": "confirm", "取消": "cancel", "任务": "tasks"}
-_WITH_ID_PATTERN = re.compile(rf"({'|'.join(_WITH_ID)})(?:\s+({_JOB_ID}))?")
+_WITH_ID_PATTERN = re.compile(rf"({'|'.join(_WITH_ID)})(?:\s*({_JOB_ID}))?")
+
+
+def is_unspaced(message: str, original: str, wake_prefixes: list[str]) -> bool:
+    """「/工坊一只猫」这种不带空格的写法。只认带唤醒前缀的，免得把闲聊里的「工坊…」当指令。"""
+    rest = message.strip().removeprefix(COMMAND)
+    if rest == message.strip() or not rest or rest[0].isspace():
+        return False  # 带空格和单独的「工坊」由指令本身匹配
+    return any(prefix and original.lstrip().startswith(prefix + COMMAND) for prefix in wake_prefixes)
 
 
 def parse(message: str) -> tuple[str, str]:
