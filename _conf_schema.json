@@ -7,6 +7,12 @@
     "default": "admin",
     "hint": "生成会消耗你的供应商额度。开放给所有人后，群成员确认即可花费。"
   },
+  "allowed_groups": {
+    "description": "开放群聊",
+    "type": "list",
+    "default": [],
+    "hint": "这些群里的所有人都能生成和确认，花的是你的额度。填 AstrBot 看到的群 ID（在群里发 /sid 查看）；QQ 官方机器人的群 ID 不是 QQ 群号。"
+  },
   "planner_provider_id": {
     "description": "规划模型",
     "type": "string",

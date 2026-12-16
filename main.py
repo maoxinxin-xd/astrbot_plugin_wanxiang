@@ -85,12 +85,18 @@ class WanxiangPlugin(Star):
 
     # ---- 通用 ----
     def _allowed(self, event: AstrMessageEvent) -> bool:
-        return self.config.get("access", "admin") == "everyone" or event.is_admin()
+        if self.config.get("access", "admin") == "everyone" or event.is_admin():
+            return True
+        group = str(event.get_group_id() or "")
+        return bool(group) and group in {str(g).strip() for g in self.config.get("allowed_groups", [])}
 
     def _denied(self, event: AstrMessageEvent) -> str:
+        group = event.get_group_id()
         return (
             "🔒 生成会花供应商额度，目前只有管理员能用。\n"
             f"你的 ID：{event.get_sender_id()}\n"
+            + (f"本群 ID：{group}（加到插件配置的“开放群聊”里，本群所有人可用）\n" if group else "")
+            +
             "请把它加到 AstrBot 的管理员 ID 里，或在插件配置中把使用范围改成“所有人”。"
         )
 
